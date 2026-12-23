@@ -2,7 +2,9 @@
 -- ai code
 --
 
-local opencode_cmd = "opencode --port --continue"
+-- opencode v2 removed the TUI `--port` flag; `--standalone` starts a private
+-- server (child `opencode serve --stdio --port 0`), matching old `--port`
+local opencode_cmd = "opencode --standalone --continue"
 
 ---@type snacks.terminal.Opts
 local snacks_terminal_opts = {
