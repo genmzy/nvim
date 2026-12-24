@@ -2,9 +2,10 @@
 -- ai code
 --
 
--- opencode v2 removed the TUI `--port` flag; `--standalone` starts a private
--- server (child `opencode serve --stdio --port 0`), matching old `--port`
-local opencode_cmd = "opencode --standalone --continue"
+-- opencode v2 removed the TUI `--port` flag; plain `opencode` attaches to the
+-- background service (registered in ~/.local/state/opencode/service.json),
+-- which opencode.nvim v2 discovers automatically
+local opencode_cmd = "opencode --continue"
 
 ---@type snacks.terminal.Opts
 local snacks_terminal_opts = {
@@ -47,160 +48,123 @@ local target_scroll = function(up)
   vim.api.nvim_set_current_win(cur)
 end
 
-local function opencode_terminal_live()
-  local tab_wins = vim.api.nvim_tabpage_list_wins(0)
+local function opencode_terminal_buf()
   for _, term in ipairs(Snacks.terminal.list()) do
     if vim.bo[term.buf].filetype == "snacks_terminal" then
       local info = vim.b[term.buf].snacks_terminal
       if info and info.cmd == opencode_cmd then
-        -- only take precedence over plain sibling scrolling while the terminal
-        -- window is actually visible in the current tabpage
-        for _, win in ipairs(tab_wins) do
-          if vim.api.nvim_win_get_buf(win) == term.buf then
-            return true
-          end
-        end
+        return term.buf
       end
+    end
+  end
+end
+
+local function opencode_terminal_live()
+  local buf = opencode_terminal_buf()
+  if not buf then
+    return false
+  end
+  -- only take precedence over plain sibling scrolling while the terminal
+  -- window is actually visible in the current tabpage
+  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+    if vim.api.nvim_win_get_buf(win) == buf then
+      return true
     end
   end
   return false
 end
 
+-- opencode.nvim v2 has no TUI command API; drive the TUI with its default keys:
+-- pageup/pagedown scroll messages, shift+tab cycles agents
+local function send_opencode(keys)
+  local buf = opencode_terminal_buf()
+  local job = buf and vim.b[buf].terminal_job_id
+  if not job then
+    return false
+  end
+  return pcall(vim.api.nvim_chan_send, job, keys)
+end
+
+local function scroll_opencode(up)
+  return send_opencode(up and "\27[5~" or "\27[6~")
+end
+
 local function scroll_other_window(up)
-  if pcall(require, "opencode") and opencode_terminal_live() then
-    require("opencode").command(up and "session.page.up" or "session.page.down")
-  else
-    target_scroll(up)
+  if opencode_terminal_live() and scroll_opencode(up) then
+    return
+  end
+  target_scroll(up)
+end
+
+local function mention_line()
+  local path = vim.api.nvim_buf_get_name(0)
+  if path == "" then
+    return
+  end
+  local line = vim.api.nvim_win_get_cursor(0)[1]
+  require("opencode").mention(path, line, line)
+end
+
+local function mention_buffer()
+  local path = vim.api.nvim_buf_get_name(0)
+  if path ~= "" then
+    require("opencode").mention(path)
   end
 end
 
 return {
   "nickjvandyke/opencode.nvim",
-  version = "*",
-  keys = {
-    {
-      "<leader>a<space>",
-      function()
-        Snacks.terminal.toggle(opencode_cmd, snacks_terminal_opts)
-      end,
-      mode = { "n" },
-      desc = "Toggle",
-    },
-    {
-      "<leader>a<tab>",
-      function()
-        require("opencode").command("agent.cycle")
-      end,
-      mode = { "n" },
-      desc = "Switch Agent/Mode",
-    },
-    {
-      "<leader>am", -- menu
-      function()
-        require("opencode").select()
-      end,
-      mode = { "n", "x" },
-      desc = "Menu",
-    },
-    {
-      "<leader>ac",
-      function()
-        require("opencode").command("prompt.clear")
-      end,
-      mode = { "n" },
-      desc = "Clear Prompt",
-    },
-    {
-      "<leader>ai",
-      function()
-        require("opencode").ask()
-      end,
-      mode = { "n", "x" },
-      desc = "Input",
-    },
-    {
-      "<leader>at",
-      function()
-        require("opencode").ask("@this: ")
-      end,
-      mode = { "n", "x" },
-      desc = "This",
-    },
-    {
-      "<leader>ab",
-      function()
-        return require("opencode").ask("@buffer: ")
-      end,
-      mode = { "n" },
-      desc = "Buffer",
-      expr = true,
-    },
-    {
-      "<leader>as",
-      function()
-        return require("opencode").operator("@this ")
-      end,
-      mode = { "x" },
-      desc = "Select(visual)",
-      expr = true,
-    },
-    {
-      "<leader>as",
-      function()
-        return require("opencode").operator("@this ") .. "_"
-      end,
-      mode = { "n" },
-      desc = "Select(normal)",
-      expr = true,
-    },
-    -- open code terminal shortcuts
-    {
-      "<a-k>",
-      function()
-        if vim.bo.filetype ~= "snacks_terminal" then
-          return
-        end
-        require("opencode").command("session.page.up")
-      end,
-      mode = { "t" },
-      desc = "Scroll Up",
-    },
-    {
-      "<a-j>",
-      function()
-        if vim.bo.filetype ~= "snacks_terminal" then
-          return
-        end
-        require("opencode").command("session.page.down")
-      end,
-      mode = { "t" },
-      desc = "Scroll Down",
-    },
-    {
-      "<c-s-k>",
-      function()
-        scroll_other_window(true)
-      end,
-      mode = { "n" },
-      desc = "Scroll Another Window Up",
-    },
-    {
-      "<c-s-j>",
-      function()
-        scroll_other_window(false)
-      end,
-      mode = { "n" },
-      desc = "Scroll Another Window down",
-    },
-  },
+  branch = "main",
   config = function()
     ---@type opencode.Opts
     vim.g.opencode_opts = {
-      server = {
-        start = function()
-          require("snacks.terminal").open(opencode_cmd, snacks_terminal_opts)
-        end,
-      },
+      reload = { enabled = true },
+      quickfix = { enabled = true, open = "first" },
     }
+
+    vim.keymap.set("n", "<leader>a<space>", function()
+      Snacks.terminal.toggle(opencode_cmd, snacks_terminal_opts)
+    end, { desc = "Toggle" })
+
+    vim.keymap.set("n", "<leader>a<tab>", function()
+      if not send_opencode("\27[Z") then
+        vim.notify("No opencode terminal", vim.log.levels.WARN)
+      end
+    end, { desc = "Switch Agent/Mode" })
+
+    vim.keymap.set("n", "<leader>ab", mention_buffer, { desc = "Mention Buffer" })
+
+    vim.keymap.set("n", "<leader>at", mention_line, { desc = "Mention Line" })
+
+    vim.keymap.set("x", "<leader>as", function()
+      return require("opencode").operator()
+    end, { desc = "Mention(visual)", expr = true })
+
+    vim.keymap.set("n", "<leader>as", function()
+      return require("opencode").operator() .. "_"
+    end, { desc = "Mention(normal)", expr = true })
+
+    -- opencode terminal shortcuts
+    vim.keymap.set("t", "<a-k>", function()
+      if vim.bo.filetype ~= "snacks_terminal" then
+        return
+      end
+      send_opencode("\27[5~")
+    end, { desc = "Scroll Up" })
+
+    vim.keymap.set("t", "<a-j>", function()
+      if vim.bo.filetype ~= "snacks_terminal" then
+        return
+      end
+      send_opencode("\27[6~")
+    end, { desc = "Scroll Down" })
+
+    vim.keymap.set("n", "<c-s-k>", function()
+      scroll_other_window(true)
+    end, { desc = "Scroll Another Window Up" })
+
+    vim.keymap.set("n", "<c-s-j>", function()
+      scroll_other_window(false)
+    end, { desc = "Scroll Another Window down" })
   end,
 }
